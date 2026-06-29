@@ -1,0 +1,113 @@
+import requests
+import json
+import time
+from datetime import datetime
+
+
+class AIChatAgent:
+    def __init__(self, api_key, model="openai/gpt-4o-mini"):
+        self.api_key = api_key
+        self.model = model
+        self.url = "https://openrouter.ai/api/v1/chat/completions"
+        self.history = []
+
+    def add_message(self, role, content):
+        self.history.append({
+            "role": role,
+            "content": content
+        })
+
+    def save_chat(self, filename="chat_history.json"):
+        with open(filename, "w", encoding="utf-8") as f:
+            json.dump(self.history, f, indent=4)
+
+    def load_chat(self, filename="chat_history.json"):
+        try:
+            with open(filename, "r", encoding="utf-8") as f:
+                self.history = json.load(f)
+        except FileNotFoundError:
+            self.history = []
+
+    def send_request(self):
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"
+        }
+
+        data = {
+            "model": self.model,
+            "messages": self.history,
+            "temperature": 0.7
+        }
+
+        try:
+            response = requests.post(
+                self.url,
+                headers=headers,
+                json=data,
+                timeout=60
+            )
+
+            if response.status_code != 200:
+                print("API Error:", response.status_code)
+                print(response.text)
+                return None
+
+            result = response.json()
+            return result["choices"][0]["message"]["content"]
+
+        except requests.exceptions.Timeout:
+            print("Request timed out.")
+            return None
+
+        except Exception as e:
+            print("Error:", e)
+            return None
+
+    def chat(self):
+        print("=" * 50)
+        print("AI CHAT AGENT")
+        print("Type 'exit' to quit")
+        print("=" * 50)
+
+        while True:
+            user_input = input("\nYou: ")
+
+            if user_input.lower() == "exit":
+                self.save_chat()
+                print("Chat saved.")
+                break
+
+            self.add_message("user", user_input)
+
+            print("\nAI is thinking...")
+            start = time.time()
+
+            reply = self.send_request()
+
+            if reply:
+                self.add_message("assistant", reply)
+
+                elapsed = round(time.time() - start, 2)
+
+                print("\n" + "=" * 50)
+                print(f"AI ({elapsed}s):")
+                print("=" * 50)
+                print(reply)
+                print("=" * 50)
+
+
+def main():
+    API_KEY = "YOUR_OPENROUTER_API_KEY"
+
+    agent = AIChatAgent(
+        api_key=API_KEY,
+        model="openai/gpt-4o-mini"
+    )
+
+    agent.load_chat()
+    agent.chat()
+
+
+if __name__ == "__main__":
+    main()
