@@ -1,106 +1,144 @@
-import subprocess
-import tempfile
 import os
+import subprocess
+import sys
+import tempfile
+
+from dotenv import load_dotenv
+from openai import OpenAI
+
 
 class AICodeAgent:
-    def __init__(self, llm):
-        self.llm = llm
+    def __init__(self, llm_call):
+        self.llm_call = llm_call
 
-    def plan(self, task):
+    def plan(self, task: str) -> str:
         prompt = f"""
-        Create a step-by-step plan for this programming task:
+You are an expert software engineer.
+Create a concise step-by-step plan for this programming task.
+import os
+Task: {task}
 
-        Task: {task}
+Rules:
+- Return only the plan (no markdown code fences).
+- Keep it to 5-12 steps.
+""".strip()
+        return self.llm_call(prompt).strip()
 
-        Return only the plan.
-        """
-        return self.llm(prompt)
-
-    def write_code(self, task, plan, previous_error=None):
+    def write_code(self, task: str, plan: str, previous_error: str | None = None) -> str:
+        previous_error = previous_error or "None"
         prompt = f"""
-        Task: {task}
+You are an expert software engineer.
 
-        Plan:
-        {plan}
+Task:
+{task}
 
-        Previous error:
-        {previous_error or "None"}
+Plan:
+{plan}
 
-        Write a complete Python solution.
-        Return only executable Python code.
-        """
-        return self.llm(prompt)
+Previous error (from last run):
+{previous_error}
 
-    def execute(self, code):
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            suffix=".py",
-            delete=False
-        ) as f:
+Write a complete, runnable Python program that satisfies the task.
+
+Hard rules:
+- Return ONLY Python source code.
+- Do NOT include markdown fences (```), explanations, or comments outside the code.
+- The program must run without external files (unless the task explicitly requires them).
+""".strip()
+        return self.llm_call(prompt).strip()
+
+    def execute(self, code: str) -> dict:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False, encoding="utf-8") as f:
             f.write(code)
             filename = f.name
 
         try:
             result = subprocess.run(
-                ["python", filename],
+                [sys.executable, filename],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=60,
             )
-
             return {
                 "success": result.returncode == 0,
                 "stdout": result.stdout,
-                "stderr": result.stderr
+                "stderr": result.stderr,
+                "returncode": result.returncode,
             }
-
         finally:
-            os.unlink(filename)
+            try:
+                os.unlink(filename)
+            except OSError:
+                pass
 
-    def solve(self, task, max_attempts=3):
+    def solve(self, task: str, max_attempts: int = 3) -> dict:
         plan = self.plan(task)
 
         print("PLAN:")
         print(plan)
         print("-" * 50)
 
-        error = None
+        error: str | None = None
+        last_code: str | None = None
 
-        for attempt in range(max_attempts):
-            print(f"Attempt {attempt + 1}")
+        for attempt in range(1, max_attempts + 1):
+            print(f"Attempt {attempt}/{max_attempts}")
 
             code = self.write_code(task, plan, error)
+            last_code = code
 
             result = self.execute(code)
-
             if result["success"]:
                 return {
                     "success": True,
                     "code": code,
-                    "output": result["stdout"]
+                    "output": result["stdout"],
                 }
 
             error = result["stderr"]
-            print("Error:", error)
+            print("Error:")
+            print(error)
+            print("-" * 50)
 
         return {
             "success": False,
-            "error": error
+            "code": last_code,
+            "error": error,
         }
 
 
-# Example LLM wrapper
-def fake_llm(prompt):
-    # Replace with OpenAI, Anthropic, Gemini, etc.
-    return """
-print("Hello from AI agent")
-"""
+def make_openrouter_llm_call():
+    # Load env vars from .env if present; fall back to ai2.env used by this repo.
+    load_dotenv(".env")
+    load_dotenv("ai2.env")
+
+    api_key = os.getenv("OPENROUTER_API_KEY")
 
 
-agent = AICodeAgent(fake_llm)
 
-result = agent.solve(
-    "Write a Python program that prints hello world"
-)
+    if not api_key:
+        raise RuntimeError("Missing OPENROUTER_API_KEY in environment/.env")
 
-print(result)
+
+    client = OpenAI(
+        api_key=api_key,
+        base_url="https://openrouter.ai/api/v1",
+    )
+
+    def llm_call(prompt: str) -> str:
+        resp = client.chat.completions.create(
+            model="openai/gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        return resp.choices[0].message.content or ""
+
+    return llm_call
+
+
+if __name__ == "__main__":
+    agent = AICodeAgent(make_openrouter_llm_call())
+    task = "Write a Python program that prints hello world"
+    result = agent.solve(task)
+    print(result)
+
